@@ -3,14 +3,6 @@ import http from 'http';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { WebSocketServer, WebSocket } from 'ws';
-import {
-  GoogleGenAI,
-  LiveServerMessage,
-  Modality,
-  ThinkingLevel,
-  Type,
-} from '@google/genai';
 
 dotenv.config();
 
@@ -19,42 +11,16 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 
 app.use(express.json({ limit: '4mb' }));
 
-const getActiveApiKey = () => process.env.share_API_KEY || process.env.GEMINI_API_KEY;
+const getActiveApiKey = () =>
+  process.env.GROQ_API_KEY ||
+  process.env.share_API_KEY ||
+  process.env.GEMINI_API_KEY;
 
-const getAiClient = () =>
-  new GoogleGenAI({
-    apiKey: getActiveApiKey(),
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-const getTtsClient = () =>
-  new GoogleGenAI({
-    apiKey: getActiveApiKey(),
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-const getLiveClient = () =>
-  new GoogleGenAI({
-    apiKey: getActiveApiKey(),
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
 interface ChatHistoryTurn {
   role: 'user' | 'model';
@@ -82,79 +48,57 @@ function buildTutorSystemInstruction(context?: ContextPayload): string {
     .filter(Boolean)
     .join('\n');
 
-  return `You are a Senior CBSE Class 10 Science Board Master Teacher and Examiner (Code 086) helping a student prepare for the 2027 CBSE Board Examinations strictly under the 2026–27 Rationalised NCERT Syllabus.
+  return `You are a Senior CBSE Class 10 Science Board Master Teacher and Examiner (Code 086) helping a student prepare for the 2027 CBSE Board Examinations strictly under the 2026–27 Rationalised syllabus.
 
 Active Student Context:
 ${contextSummary || 'General CBSE Class 10 Board Revision'}
 
 Guidelines:
-1. Remember the ongoing conversation naturally so multi-step doubt solving, answer evaluation, and follow-up drills feel continuous.
-2. Stick strictly to the 2026–27 NCERT rationalised Science syllabus (13 chapters total; exclude deleted chapters like Periodic Classification of Elements, Sources of Energy, Sustainable Management of Natural Resources, and deleted topics like Electric Motor/Generator or Evolution).
-3. Highlight exact NCERT Activity observations (colour changes, precipitates, gases evolved, pH), SI units, Cartesian sign conventions, and Board marking-scheme value points.
-4. Keep responses crisp, structured, encouraging, and directly tailored to scoring full marks in CBSE Boards.`;
+1. Remember the ongoing conversation naturally.
+2. Stick strictly to the 2026–27 NCERT rationalised Science syllabus (13 chapters total).
+3. Exclude deleted chapters such as Periodic Classification of Elements, Sources of Energy, Sustainable Management of Natural Resources, and Heredity's deleted subsections.
+4. Highlight exact NCERT observations, SI units, sign conventions, equations, and Board marking-scheme value points.
+5. Keep responses crisp, structured, encouraging, and tailored to full-mark CBSE answers.`;
 }
 
-function splitScriptIntoChunks(script: string, maxLen = 1900): string[] {
-  const cleaned = script.trim();
-  if (cleaned.length <= maxLen) return [cleaned];
-
-  const paragraphs = cleaned.split(/\n+/);
-  const chunks: string[] = [];
-  let current = '';
-
-  for (const para of paragraphs) {
-    const trimmed = para.trim();
-    if (!trimmed) continue;
-
-    if ((current + '\n\n' + trimmed).length <= maxLen) {
-      current = current ? `${current}\n\n${trimmed}` : trimmed;
-    } else {
-      if (current) {
-        chunks.push(current);
-        current = '';
-      }
-      if (trimmed.length <= maxLen) {
-        current = trimmed;
-      } else {
-        // Split long paragraph by sentence boundaries
-        const sentences = trimmed.match(/[^.!?]+[.!?]+(\s|$)/g) ?? [trimmed];
-        for (const s of sentences) {
-          if ((current + ' ' + s).length <= maxLen) {
-            current = current ? `${current} ${s.trim()}` : s.trim();
-          } else {
-            if (current) chunks.push(current);
-            current = s.trim().slice(0, maxLen);
-          }
-        }
-      }
-    }
+async function groqChat(payload: {
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  temperature?: number;
+  responseFormat?: { type: 'json_object' };
+}) {
+  const apiKey = getActiveApiKey();
+  if (!apiKey) {
+    throw new Error('GROQ_API_KEY is not configured. Add it in Settings > Secrets or in a deployment environment variable.');
   }
-  if (current) chunks.push(current);
-  return chunks.slice(0, 6);
+
+  const response = await fetch(GROQ_API_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      messages: payload.messages,
+      temperature: payload.temperature ?? 0.2,
+      ...(payload.responseFormat ? { response_format: payload.responseFormat } : {}),
+    }),
+  });
+
+  const data = await response.json() as {
+    error?: { message?: string };
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+
+  if (!response.ok) {
+    throw new Error(data.error?.message || `Groq API request failed (${response.status}).`);
+  }
+
+  return data.choices?.[0]?.message?.content ?? '';
 }
 
-function concatenateWavBuffers(wavBuffers: Buffer[]): Buffer {
-  if (wavBuffers.length === 1) return wavBuffers[0];
-  const header = Buffer.from(wavBuffers[0].subarray(0, 44));
-  const pcmParts = wavBuffers.map((buf) => (buf.length > 44 ? buf.subarray(44) : buf));
-  const totalPcmBytes = pcmParts.reduce((sum, p) => sum + p.length, 0);
-
-  // Update RIFF chunk size (offset 4) and data subchunk2 size (offset 40)
-  header.writeUInt32LE(36 + totalPcmBytes, 4);
-  header.writeUInt32LE(totalPcmBytes, 40);
-  return Buffer.concat([header, ...pcmParts]);
-}
-
-// Context-Aware Text Chat Endpoint
 app.post('/api/chat', async (req, res) => {
   try {
-    if (!getActiveApiKey()) {
-      res.status(500).json({
-        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
-      });
-      return;
-    }
-
     const { message, history, context } = req.body as {
       message?: string;
       history?: ChatHistoryTurn[];
@@ -166,133 +110,47 @@ app.post('/api/chat', async (req, res) => {
       return;
     }
 
-    const formattedHistory = (Array.isArray(history) ? history : [])
-      .slice(-16)
-      .map((turn) => ({
-        role: turn.role === 'model' ? 'model' : 'user',
-        parts: [{ text: String(turn.text ?? '') }],
-      }));
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: buildTutorSystemInstruction(context) },
+      ...(Array.isArray(history) ? history : [])
+        .slice(-16)
+        .map((turn) => ({
+          role: turn.role === 'model' ? 'assistant' as const : 'user' as const,
+          content: String(turn.text ?? ''),
+        })),
+      { role: 'user', content: message.trim() },
+    ];
 
-    const chat = getAiClient().chats.create({
-      model: 'gemini-3.5-flash-lite',
-      history: formattedHistory,
-      config: {
-        systemInstruction: buildTutorSystemInstruction(context),
-      },
-    });
-
-    const response = await chat.sendMessage({
-      message: message.trim(),
-    });
-
-    const reply = response.text ?? 'I could not generate a response. Please try asking again.';
-    res.json({ reply });
+    const reply = await groqChat({ messages, temperature: 0.25 });
+    res.json({ reply: reply || 'I could not generate a response. Please try asking again.' });
   } catch (err: unknown) {
     console.error('Chat API error:', err);
-    const msg = err instanceof Error ? err.message : 'Failed to reach the Gemini tutor service.';
-    res.status(500).json({ error: msg });
-  }
-});
-
-// Multi-Segment One-Page Notes Narration Endpoint (Gemini 3.8 TTS)
-app.post('/api/tts', async (req, res) => {
-  try {
-    if (!getActiveApiKey()) {
-      res.status(500).json({
-        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
-      });
-      return;
-    }
-
-    const { script, voiceName, styleNote } = req.body as {
-      script?: string;
-      voiceName?: string;
-      styleNote?: string;
-    };
-
-    if (!script || typeof script !== 'string' || !script.trim()) {
-      res.status(400).json({ error: 'An audio script is required.' });
-      return;
-    }
-
-    const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-    const chosenVoice = voiceName && allowedVoices.has(voiceName) ? voiceName : 'Kore';
-    const chunks = splitScriptIntoChunks(script, 1850);
-
-    const wavBuffers: Buffer[] = [];
-    const client = getTtsClient();
-    for (const chunkText of chunks) {
-      const response = await client.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: chunkText,
-                speechMetadata: {
-                  style:
-                    styleNote ||
-                    'Professional, clear, warm CBSE academic podcast narrator with crisp emphasis on equations, formulas, and board tips',
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: chosenVoice },
-            },
-          },
-        },
-      });
-
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
-        res.status(502).json({ error: 'Audio synthesis returned an empty segment.' });
-        return;
-      }
-      wavBuffers.push(Buffer.from(base64Audio, 'base64'));
-    }
-
-    const combinedWav = concatenateWavBuffers(wavBuffers);
-    res.json({
-      audioBase64: combinedWav.toString('base64'),
-      mimeType: 'audio/wav',
-      voice: chosenVoice,
-      segmentCount: chunks.length,
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to reach the Groq tutor service.',
     });
-  } catch (err: unknown) {
-    console.error('TTS API error:', err);
-    const msg = err instanceof Error ? err.message : 'Failed to generate chapter audio.';
-    res.status(500).json({ error: msg });
   }
 });
 
-// Automatic Rubric-Based Mock Exam Grader
+app.post('/api/tts', (_req, res) => {
+  res.status(501).json({
+    error: 'Text-to-speech is not provided by Groq in this app. The Gemini TTS integration has been replaced and is unavailable. Use the text tutor instead.',
+  });
+});
+
 app.post('/api/grade-mock', async (req, res) => {
   try {
-    if (!getActiveApiKey()) {
-      res.status(500).json({
-        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
-      });
-      return;
-    }
-
     const { subject, submissions } = req.body as {
       subject?: string;
-      submissions?: {
+      submissions?: Array<{
         questionId: string;
         questionType: string;
         chapterOrText: string;
         marks: number;
         prompt: string;
         studentAnswer: string;
-        rubricSteps: { stepLabel: string; marksAwarded: string; detail: string }[];
+        rubricSteps: Array<{ stepLabel: string; marksAwarded: string; detail: string }>;
         keyValuePoints: string[];
-      }[];
+      }>;
     };
 
     if (!Array.isArray(submissions) || submissions.length === 0) {
@@ -300,84 +158,47 @@ app.post('/api/grade-mock', async (req, res) => {
       return;
     }
 
-    const gradingPrompt = `You are a strict yet constructive CBSE Class 10 Board Examiner grading a ${
-      subject || 'Science'
-    } mock exam using the official step-by-step marking rubric.
-
-Evaluate each student submission below strictly against its rubricSteps and keyValuePoints.
-- If a student answer is blank or "(unanswered)", award 0 marks for every step and concisely explain what should have been written.
-- Award partial marks fairly (in 0.5-mark increments) when a student hits some value points or formulas even if missing state symbols, units, or final phrasing.
-- Identify specific key areas for improvement across the entire submission set so the student's Review Mode highlights actionable revision priorities.
+    const prompt = `You are a strict CBSE Class 10 Science Board Examiner for ${subject || 'Science'}.
+Evaluate every student submission strictly against its rubricSteps and keyValuePoints.
+Return only valid JSON with this shape:
+{
+  "evaluations": [{
+    "questionId": "string",
+    "earnedMarks": number,
+    "maxMarks": number,
+    "stepResults": [{"stepLabel":"string","maxStepMarks":number,"earnedStepMarks":number,"met":boolean,"feedback":"string"}],
+    "keyAreasToImprove": ["string"],
+    "examinerFeedback": "string"
+  }],
+  "overallSummary": {
+    "totalEarned": number,
+    "totalPossible": number,
+    "percentage": number,
+    "readinessBand": "string",
+    "topStrengths": ["string"],
+    "priorityImprovementAreas": ["string"],
+    "nextActionPlan": "string"
+  }
+}
 
 Submissions JSON:
 ${JSON.stringify(submissions, null, 2)}`;
 
-    const response = await getAiClient().models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: gradingPrompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            evaluations: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  questionId: { type: Type.STRING },
-                  earnedMarks: { type: Type.NUMBER },
-                  maxMarks: { type: Type.NUMBER },
-                  stepResults: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        stepLabel: { type: Type.STRING },
-                        maxStepMarks: { type: Type.NUMBER },
-                        earnedStepMarks: { type: Type.NUMBER },
-                        met: { type: Type.BOOLEAN },
-                        feedback: { type: Type.STRING },
-                      },
-                    },
-                  },
-                  keyAreasToImprove: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                  examinerFeedback: { type: Type.STRING },
-                },
-              },
-            },
-            overallSummary: {
-              type: Type.OBJECT,
-              properties: {
-                totalEarned: { type: Type.NUMBER },
-                totalPossible: { type: Type.NUMBER },
-                percentage: { type: Type.NUMBER },
-                readinessBand: { type: Type.STRING },
-                topStrengths: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                priorityImprovementAreas: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                nextActionPlan: { type: Type.STRING },
-              },
-            },
-          },
-        },
-      },
+    const content = await groqChat({
+      messages: [
+        { role: 'system', content: 'Return only valid JSON. No Markdown or commentary.' },
+        { role: 'user', content: prompt },
+      ],
+      temperature: 0,
+      responseFormat: { type: 'json_object' },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json(parsed);
+    res.json(JSON.parse(content));
   } catch (err: unknown) {
     console.error('Grade Mock API error:', err);
-    const msg = err instanceof Error ? err.message : 'Failed to grade mock exam responses.';
-    res.status(500).json({ error: msg });
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to grade mock exam responses.',
+    });
   }
 });
 
@@ -398,167 +219,14 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
-
-  server.on('upgrade', (request, socket, head) => {
-    try {
-      const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-      if (reqUrl.pathname === '/live') {
-        wss.handleUpgrade(request, socket, head, (ws) => {
-          wss.emit('connection', ws, request);
-        });
-      }
-    } catch {
-      socket.destroy();
-    }
-  });
-
-  wss.on('connection', (clientWs: WebSocket, req) => {
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const requestedVoice = reqUrl.searchParams.get('voice') || 'Zephyr';
-    const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-    const voiceName = allowedVoices.has(requestedVoice) ? requestedVoice : 'Zephyr';
-
-    const initialContext: ContextPayload = {
-      activeView: reqUrl.searchParams.get('activeView') || 'notes',
-      chapterNumber: reqUrl.searchParams.get('chapterNumber')
-        ? Number(reqUrl.searchParams.get('chapterNumber'))
-        : undefined,
-      chapterTitle: reqUrl.searchParams.get('chapterTitle') || undefined,
-      chapterUnit: reqUrl.searchParams.get('chapterUnit') || undefined,
-      mockSubject: reqUrl.searchParams.get('mockSubject') || undefined,
-    };
-
-    if (!getActiveApiKey()) {
-      clientWs.send(
-        JSON.stringify({
-          error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
-        })
-      );
-      clientWs.close();
-      return;
-    }
-
-    let liveSession: Awaited<ReturnType<typeof getLiveClient.prototype.live.connect>> | null = null;
-    let isClosed = false;
-
-    const liveInstruction = `${buildTutorSystemInstruction(initialContext)}
-
-You are now speaking LIVE over voice with the student. Keep spoken answers concise (2–4 crisp sentences per turn unless asked for a full explanation), friendly, energetic, and easy to follow by ear. Ask brief check-in questions to make it a genuine interactive viva / oral revision conversation.`;
-
-    const sessionPromise = getLiveClient().live.connect({
-      model: 'gemini-4-live',
-      config: {
-        responseModalities: [Modality.AUDIO],
-        inputAudioTranscription: {},
-        outputAudioTranscription: {},
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
-          },
-        },
-        systemInstruction: liveInstruction,
-      },
-      callbacks: {
-        onopen: () => {
-          if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-            clientWs.send(JSON.stringify({ ready: true, voiceName }));
-          }
-        },
-        onmessage: (message: LiveServerMessage) => {
-          if (isClosed || clientWs.readyState !== WebSocket.OPEN) return;
-          const content = message.serverContent;
-
-          if (content?.inputTranscription?.text) {
-            clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
-          }
-          if (content?.outputTranscription?.text) {
-            clientWs.send(JSON.stringify({ outputTranscript: content.outputTranscription.text }));
-          }
-          for (const part of content?.modelTurn?.parts ?? []) {
-            if (part.inlineData?.data) {
-              clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
-            }
-          }
-          if (content?.interrupted) {
-            clientWs.send(JSON.stringify({ interrupted: true }));
-          }
-          if (content?.turnComplete) {
-            clientWs.send(JSON.stringify({ turnComplete: true }));
-          }
-        },
-        onerror: (err: unknown) => {
-          if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-            const msg = err instanceof Error ? err.message : 'Gemini Live session error.';
-            clientWs.send(JSON.stringify({ error: msg }));
-          }
-        },
-        onclose: () => {
-          if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-            clientWs.send(JSON.stringify({ closed: true }));
-          }
-        },
-      },
-    });
-
-    sessionPromise
-      .then((session) => {
-        liveSession = session;
-        if (isClosed) {
-          session.close();
-        }
-      })
-      .catch((err: unknown) => {
-        console.error('Gemini Live connect failed:', err);
-        if (clientWs.readyState === WebSocket.OPEN) {
-          const msg = err instanceof Error ? err.message : 'Unable to connect to Gemini Live API.';
-          clientWs.send(JSON.stringify({ error: msg }));
-          clientWs.close();
-        }
-      });
-
-    clientWs.on('message', (raw) => {
-      try {
-        const payload = JSON.parse(raw.toString()) as {
-          audio?: string;
-          text?: string;
-          contextUpdate?: ContextPayload;
-        };
-        sessionPromise.then((session) => {
-          if (isClosed) return;
-          if (payload.audio) {
-            session.sendRealtimeInput({
-              audio: { data: payload.audio, mimeType: 'audio/pcm;rate=16000' },
-            });
-          }
-          if (payload.text) {
-            session.sendRealtimeInput({ text: payload.text });
-          }
-          if (payload.contextUpdate) {
-            session.sendContextUpdate({
-              systemInstruction: `${buildTutorSystemInstruction(
-                payload.contextUpdate
-              )}\n\nYou are speaking LIVE over voice. Keep spoken answers concise and conversational.`,
-            });
-          }
-        });
-      } catch {
-        // Ignore malformed client frames
-      }
-    });
-
-    clientWs.on('close', () => {
-      isClosed = true;
-      try {
-        liveSession?.close();
-      } catch {
-        // ignore
-      }
-    });
+  server.on('upgrade', (request, socket) => {
+    // Groq has no realtime/live audio API. Close live voice WebSocket upgrades cleanly.
+    socket.write('HTTP/1.1 410 Gone\r\nConnection: close\r\n\r\n');
+    socket.destroy();
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Vigyan 2027 server running on http://0.0.0.0:${PORT}`);
+    console.log(`Vigyan 2027 server running on http://0.0.0.0:${PORT} with Groq`);
   });
 }
 
