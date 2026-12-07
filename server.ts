@@ -309,10 +309,9 @@ Submissions JSON:
 ${JSON.stringify(submissions, null, 2)}`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: gradingPrompt,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
