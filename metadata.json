@@ -1,0 +1,6 @@
+{
+  "name": "Vigyan 2027 — CBSE Class 10 Board Master",
+  "description": "One-page 2026–27 NCERT Science notes across all 13 chapters, 10-year CBSE PYQs (2017–2026), CBSE Code 086 80-mark Science mock exam, AI audio narration, and voice/text tutor.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
