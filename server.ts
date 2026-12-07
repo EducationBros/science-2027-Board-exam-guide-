@@ -22,35 +22,39 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '4mb' }));
 
-// Module-scope Gemini clients (per @google/genai guidelines)
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const getActiveApiKey = () => process.env.share_API_KEY || process.env.GEMINI_API_KEY;
 
-const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+const getAiClient = () =>
+  new GoogleGenAI({
+    apiKey: getActiveApiKey(),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
 
-const liveAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+const getTtsClient = () =>
+  new GoogleGenAI({
+    apiKey: getActiveApiKey(),
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+
+const getLiveClient = () =>
+  new GoogleGenAI({
+    apiKey: getActiveApiKey(),
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 
 interface ChatHistoryTurn {
   role: 'user' | 'model';
@@ -144,9 +148,9 @@ function concatenateWavBuffers(wavBuffers: Buffer[]): Buffer {
 // Context-Aware Text Chat Endpoint
 app.post('/api/chat', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getActiveApiKey()) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.',
+        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
       });
       return;
     }
@@ -169,12 +173,11 @@ app.post('/api/chat', async (req, res) => {
         parts: [{ text: String(turn.text ?? '') }],
       }));
 
-    const chat = ai.chats.create({
-      model: 'gemini-4-hydrogen',
+    const chat = getAiClient().chats.create({
+      model: 'gemini-3.5-flash-lite',
       history: formattedHistory,
       config: {
         systemInstruction: buildTutorSystemInstruction(context),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
@@ -194,9 +197,9 @@ app.post('/api/chat', async (req, res) => {
 // Multi-Segment One-Page Notes Narration Endpoint (Gemini 3.8 TTS)
 app.post('/api/tts', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getActiveApiKey()) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.',
+        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
       });
       return;
     }
@@ -217,8 +220,9 @@ app.post('/api/tts', async (req, res) => {
     const chunks = splitScriptIntoChunks(script, 1850);
 
     const wavBuffers: Buffer[] = [];
+    const client = getTtsClient();
     for (const chunkText of chunks) {
-      const response = await ttsAi.models.generateContent({
+      const response = await client.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
         contents: [
           {
@@ -270,9 +274,9 @@ app.post('/api/tts', async (req, res) => {
 // Automatic Rubric-Based Mock Exam Grader
 app.post('/api/grade-mock', async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getActiveApiKey()) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.',
+        error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
       });
       return;
     }
@@ -308,7 +312,7 @@ Evaluate each student submission below strictly against its rubricSteps and keyV
 Submissions JSON:
 ${JSON.stringify(submissions, null, 2)}`;
 
-    const response = await ai.models.generateContent({
+    const response = await getAiClient().models.generateContent({
       model: 'gemini-3.5-flash-lite',
       contents: gradingPrompt,
       config: {
@@ -425,24 +429,24 @@ async function startServer() {
       mockSubject: reqUrl.searchParams.get('mockSubject') || undefined,
     };
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getActiveApiKey()) {
       clientWs.send(
         JSON.stringify({
-          error: 'GEMINI_API_KEY is not configured. Please add your API key in Settings > Secrets.',
+          error: 'share_API_KEY is not configured. Please add your API key in Settings > Secrets.',
         })
       );
       clientWs.close();
       return;
     }
 
-    let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    let liveSession: Awaited<ReturnType<typeof getLiveClient.prototype.live.connect>> | null = null;
     let isClosed = false;
 
     const liveInstruction = `${buildTutorSystemInstruction(initialContext)}
 
 You are now speaking LIVE over voice with the student. Keep spoken answers concise (2–4 crisp sentences per turn unless asked for a full explanation), friendly, energetic, and easy to follow by ear. Ask brief check-in questions to make it a genuine interactive viva / oral revision conversation.`;
 
-    const sessionPromise = liveAi.live.connect({
+    const sessionPromise = getLiveClient().live.connect({
       model: 'gemini-4-live',
       config: {
         responseModalities: [Modality.AUDIO],
